@@ -16,7 +16,7 @@
 
 __all__ = ("Operator", )
 
-from operator_lib.util import OperatorBase, logger
+from operator_lib.util import OperatorBase, logger, Correction
 from operator_lib.util.config import MissingConfigValueError
 from operator_lib.util.helpers import provide_historic_frames_local, HistoryNeedsRayError
 import pandas as pd
@@ -189,6 +189,27 @@ class Operator(OperatorBase):
         if self.is_excessive() and day == timestamp.date()-pd.Timedelta(1,'days'):
             return {'value': f'Am gestrigen Tag wurde übermäßig verbraucht.'} # Excessive daily consumption detected yesterday.
         return  # No excessive daily consumtion yesterday.
+
+    def correct(self, data: typing.Optional[typing.Dict[str, typing.Any]], selector: str, device_id, timestamp: datetime.datetime, correction: Correction):
+        # Category D: the readings of the day in progress are read from its first to its last. A correction of the newest
+        # reading replaces it; anything older, a deletion or a missing value (left out in run() too) is ignored. Nothing
+        # is sent.
+        if correction.deletion or data is None:
+            logger.info(f"ignoring deletion at {timestamp.isoformat()} (source {correction.source})")
+            return None
+        if pd.isna(data['Energy_Consumption']):
+            logger.info(f"ignoring correction at {timestamp.isoformat()} without a value (source {correction.source})")
+            return None
+        # As in run(): German time without a timezone.
+        time = pd.Timestamp(timestamp)
+        time = time.tz_localize("UTC") if time.tzinfo is None else time
+        time = time.tz_convert(TIMEZONE).tz_localize(None)
+        if not self.consumption_same_day or self.consumption_same_day[-1]['Energy_Time'] != time:
+            logger.info(f"ignoring correction at {time}, it is not the last processed point (source {correction.source})")
+            return None
+        self.consumption_same_day[-1]['Energy_Consumption'] = float(data['Energy_Consumption'])
+        logger.info(f"replaced the last consumption at {time} (source {correction.source})")
+        return None
 
 from operator_lib.operator_lib import OperatorLib
 if __name__ == "__main__":
